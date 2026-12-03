@@ -1,214 +1,25 @@
 # Smart eCommerce Platform
-<img src="ops.png" width="1700"/>
 
-## AWS Deployment Order
+## Deploy to Render
 
-Deploy in this order:
+The repository includes a Render Blueprint (`render.yaml`) for two services:
 
-1. Create Amazon RDS MySQL database.
-2. Deploy the Flask backend on one Amazon Linux EC2 instance.
-3. Deploy the frontend with Nginx on another Amazon Linux EC2 instance.
+- `ecommerce-api`: the Flask API, served with Gunicorn on Render's free web-service plan.
+- `ecommerce-frontend`: the storefront, published as a static site. Its build copies the storefront into the site root and sets the API URL from the `API_BASE` environment variable.
 
-```
+The Blueprint does **not** create a database. The API expects an existing MySQL database and SMTP account. Those external services may have separate charges.
 
-## 1. Create RDS MySQL
+### Before deploying
 
-In AWS Console:
+1. Rotate any database or mail credentials that have ever been committed to this repository. `backend/.env` is excluded from new commits, but removing a file does not erase it from Git history.
+2. Push this repository to GitHub and connect it to Render.
+3. In Render, create a Blueprint from the repository and review the resources and plans before confirming. The API service is public; do not deploy it until its credentials and database network access are ready.
+4. Provide the API service's MySQL settings (`DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`) and mail credentials (`MAIL_USERNAME`, `MAIL_PASSWORD`) when prompted. These are marked `sync: false` so secrets are not stored in this file.
+5. Set the static site's `API_BASE` to the API service's public HTTPS URL with `/api` appended (for example, `https://ecommerce-api.onrender.com/api`). If Render assigns a different service URL, use that URL instead. Redeploy the static site after changing it.
+6. Confirm the MySQL server accepts connections from Render. Restrict its inbound rules to Render's published outbound IP ranges rather than opening port 3306 to the internet.
 
-- Open **RDS**.
-- Create database.
-- Engine: **MySQL**.
-- Template: **Free tier** for practice.
-- DB name: `cloud`
-- Master username: example `admin`
-- Save the password.
-- Public access: choose based on your setup. If backend runs from EC2 in same VPC, public access can be **No**.
-- Security group inbound rule: allow MySQL port `3306` from your EC2 security group.
+The Blueprint disables automatic deploys. Start a deploy from Render only after reviewing the selected services, plans, current pricing, external database costs, and the public exposure of the API. The included API plan is free and the static site has no compute plan; free-tier availability and limits can change. This repository does not contain enough information to estimate the ongoing cost of the external MySQL database or mail provider.
 
-After RDS is ready, copy the RDS endpoint, for example:
+### Local checks
 
-```bash
-your-rds-endpoint.xxxxxx.ap-south-1.rds.amazonaws.com
-```
-
-## 2. Connect To Backend EC2
-
-
-Update Amazon Linux and install packages:
-
-
-For Amazon Linux 2, use:
-
-```bash
-sudo yum update -y
-sudo yum install -y git  python3-pip  mariadb105-server
-```
-
-Clone your project:
-
-```bash
-sudo su -
-git clone YOUR_GITHUB_REPO_URL aws-ecommerce-otp-authentication
-cd aws-ecommerce-otp-authentication/backend
-```
-
-## 3. Import Database Schema To RDS
-
-Test RDS connection:
-
-```bash
-mysql -h your-rds-endpoint -u admin -p < test.sql
-```
-
-Import the schema:
-
-```bash
-mysql -h your-rds-endpoint -u admin -pCloud123 < test.sql
-```
-
-## 4. Deploy Backend On EC2
-
-Create Python virtual environment:
-
-```bash
-cd aws-ecommerce-otp-authentication/backend
-python3 -m venv venv
-source venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-Create backend environment file:
-
-```bash
-vi .env
-```
-
-Add these values:
-
-```bash
-PORT=5000
-FLASK_DEBUG=false
-DB_HOST=your-rds-endpoint
-DB_USER=admin
-DB_PASSWORD=your-rds-password
-DB_NAME=cloud
-MAIL_SERVER=smtp.gmail.com
-MAIL_PORT=587
-MAIL_USERNAME=your-email@gmail.com
-MAIL_PASSWORD=your-gmail-app-password
-```
-
-Test backend manually:
-
-```bash
-source venv/bin/activate
-python3 app.py
-```
-
-Open another SSH terminal and test:
-
-```bash
-curl http://127.0.0.1:5000/api
-```
-
-You should see:
-
-```json
-{"message":"API is running successfully"}
-```
-
-
-## 5. Connect To Frontend EC2
-
-
-Install packages:
-
-For Amazon Linux 2:
-
-```bash
-sudo yum update -y
-sudo yum install -y git nginx
-sudo systemctl start nginx
-sudo systemctl enable nginx
-sudo systemctl status nginx
-```
-
-Clone project on frontend EC2:
-
-```bash
-sudo su -
-git clone YOUR_GITHUB_REPO_URL aws-ecommerce-otp-authentication
-cd aws-ecommerce-otp-authentication/frontend
-```
-
-## 6. Deploy Frontend With Nginx
-
-Copy frontend files to Nginx web root:
-
-```bash
-sudo cp -r * /usr/share/nginx/html/
-sudo cp -r main/* /usr/share/nginx/html/
-```
-
-Create Nginx config:
-
-```bash
-sudo vi /etc/nginx/conf.d/google-store.conf
-```
-
-Paste:
-
-```nginx
-server {
-    listen 80;
-    server_name _;
-
-    root /usr/share/nginx/html;
-    index index.html;
-
-    location = /api {
-        proxy_pass http://BACKEND_PRIVATE_IP:5000/api;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location /api/ {
-        proxy_pass http://BACKEND_PRIVATE_IP:5000/api/;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-}
-```
-
-Replace `BACKEND_PRIVATE_IP` with the backend EC2 private IP. Example:
-
-```nginx
-proxy_pass http://172.31.10.25:5000/api;
-proxy_pass http://172.31.10.25:5000/api/;
-```
-
-Remove default config if it exists:
-
-```bash
-sudo rm -f /etc/nginx/conf.d/default.conf
-```
-
-Test and start Nginx:
-
-```bash
-sudo nginx -t
-sudo systemctl enable nginx
-sudo systemctl restart nginx
-sudo systemctl status nginx
-```
+Install backend dependencies with `pip install -r backend/requirements.txt`, then check the Flask module with `python -m py_compile backend/app.py`. To test the static-site build, set `API_BASE` to an HTTPS backend URL ending in `/api` and run `python frontend/build_render.py`; the generated site is written to `frontend/build/`.
